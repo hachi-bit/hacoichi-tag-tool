@@ -533,3 +533,38 @@ footer {
 .schem-mark.v { width: 1px; margin-left: -0.5px; }
 .schem-mark.h { height: 1px; margin-top: -0.5px; }
 .schem-dot { position: absolute; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #a6a6a6; z-index: 2; }
+
+/* お会計票 */
+.receipt-block {
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--gray-line);
+}
+.receipt-block h3 { margin: 0 0 6px; font-size: 1rem; }
+.receipt-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: flex-start;
+}
+.receipt-fields {
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.receipt-fields .text-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin-bottom: 0;
+}
+.receipt-fields input[type="text"] {
+  font-size: 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--gray-line);
+  border-radius: 6px;
+  width: 100%;
+  box-sizing: border-box;
+}

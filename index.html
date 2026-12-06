@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ハコイチ値札加工ツール | 鉢-bit</title>
-<link rel="stylesheet" href="style.css?v=30">
+<link rel="stylesheet" href="style.css?v=31">
 </head>
 <body>
   <main class="wrap">
@@ -25,6 +25,31 @@
       <h2>検出したタグ・枚数</h2>
       <p class="schematic-label">同じタグを複数枚ホチキス留めしたい場合は枚数を増やしてください（0枚でそのタグを除外）。</p>
       <div id="cardsList" class="cards-list"></div>
+      <div class="receipt-block">
+        <h3>お会計票（合計を書く紙）</h3>
+        <p class="schematic-label">イベントなどで、売れたタグとまとめてホチキス留めする合計の紙です。タグと同じ幅で並べて印刷します。小計・値引き・合計・お預かり・おつりを手で書き込めて、宛名と但し書きの欄があるので領収書としても使えます。使わないときは0枚のままにしてください。</p>
+        <div class="receipt-row">
+          <div class="card-item receipt-item">
+            <canvas id="receiptThumb" class="card-thumb" width="160" height="300" aria-label="お会計票の見本"></canvas>
+            <span class="stepper">
+              <button type="button" class="step-btn" data-target="receiptCount" data-step="-1" aria-label="1枚減らす">－</button>
+              <input type="number" id="receiptCount" value="0" min="0" max="200" step="1">
+              <button type="button" class="step-btn" data-target="receiptCount" data-step="1" aria-label="1枚増やす">＋</button>
+              <span class="unit">枚</span>
+            </span>
+          </div>
+          <div class="receipt-fields">
+            <label class="text-row">
+              <span>お店の名前</span>
+              <input type="text" id="receiptShop" maxlength="30" placeholder="例：鉢-bit">
+            </label>
+            <label class="text-row">
+              <span>日付（空欄なら手書き欄）</span>
+              <input type="text" id="receiptDate" maxlength="20" placeholder="例：2026年12月13日">
+            </label>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="options" class="options" hidden>
@@ -203,6 +228,6 @@
   <div id="printArea" class="print-area" aria-hidden="true"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-<script type="module" src="app.js?v=42"></script>
+<script type="module" src="app.js?v=43"></script>
 </body>
 </html>

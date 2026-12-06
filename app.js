@@ -744,6 +744,169 @@ async function detectCards() {
   return result;
 }
 
+
+// ---- お会計票（合計の紙）----
+// イベント出店で、売れた商品のタグをホチキスでまとめるときの「最後の1枚」。
+// 小計・値引き・合計・お預かり・おつりを手で書き込む欄と、領収書として
+// 使えるよう宛名・但し書き・受領文・店名を入れる。日本語はpdf-libだけでは
+// 描けないので、設定フッターと同じくcanvasで画像にしてから貼る。
+// 幅はタグ（カード部分）と同じ。高さは項目が入るぶんだけタグのマス単位で
+// 確保する（余白を大きく取っている場合は1マスで済むこともある）。
+const RECEIPT_STORAGE_KEY = "hacoichi-tag-tool:receipt";
+const RECEIPT_HEIGHT_RATIO = 1.55; // 書き込み欄が窮屈にならない、カード幅に対する高さの目安
+const RECEIPT_RENDER_SCALE = 4; // 約300dpi
+const receiptCountInput = document.getElementById("receiptCount");
+const receiptShopInput = document.getElementById("receiptShop");
+const receiptDateInput = document.getElementById("receiptDate");
+const receiptThumb = document.getElementById("receiptThumb");
+
+function getReceiptCount() {
+  return Math.max(0, Math.round(numOr(receiptCountInput.value, 0)));
+}
+
+function loadReceiptFields() {
+  try {
+    const v = JSON.parse(localStorage.getItem(RECEIPT_STORAGE_KEY) || "{}");
+    if (typeof v.shop === "string") receiptShopInput.value = v.shop;
+    if (typeof v.date === "string") receiptDateInput.value = v.date;
+  } catch (e) { /* 保存できない環境でも動くように無視 */ }
+}
+function saveReceiptFields() {
+  try {
+    localStorage.setItem(RECEIPT_STORAGE_KEY, JSON.stringify({
+      shop: receiptShopInput.value, date: receiptDateInput.value,
+    }));
+  } catch (e) { /* 無視 */ }
+}
+
+// draws the slip into a w x h box (in the ctx's own units)
+function drawReceipt(ctx, w, h, shop, date) {
+  const pad = w * 0.07;
+  const innerW = w - 2 * pad;
+  const rows = [
+    { t: "title" }, { t: "date" }, { t: "atena" }, { t: "space" },
+    { t: "amt", label: "小計" }, { t: "amt", label: "値引き", minus: true }, { t: "amt", label: "合計", bold: true },
+    { t: "space" },
+    { t: "amt", label: "お預かり" }, { t: "amt", label: "おつり" },
+    { t: "space" },
+    { t: "tadashi" }, { t: "juryo" }, { t: "shop" },
+  ];
+  const units = rows.reduce((s, r) => s + (r.t === "space" ? 0.35 : 1), 0);
+  const L = (h - 2 * pad) / units;
+  const f = Math.min(L * 0.62, w * 0.078);
+  const font = (size, bold) => `${bold ? "bold " : ""}${size}px sans-serif`;
+  const black = "#222";
+  const lineColor = "#555";
+  const lw = Math.max(0.4, w * 0.004);
+
+  ctx.save();
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, w, h);
+  // frame, in the same light gray as a ハコイチ card's border
+  const r = w * 0.04, inset = lw;
+  ctx.strokeStyle = "#9a9a9a";
+  ctx.lineWidth = lw * 1.2;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(inset, inset, w - 2 * inset, h - 2 * inset, r);
+  else ctx.rect(inset, inset, w - 2 * inset, h - 2 * inset);
+  ctx.stroke();
+
+  ctx.fillStyle = black;
+  ctx.textBaseline = "alphabetic";
+  const underline = (x1, x2, y, double) => {
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = lw;
+    ctx.beginPath(); ctx.moveTo(x1, y); ctx.lineTo(x2, y); ctx.stroke();
+    if (double) { ctx.beginPath(); ctx.moveTo(x1, y + lw * 2.5); ctx.lineTo(x2, y + lw * 2.5); ctx.stroke(); }
+  };
+
+  // the label column is as wide as the widest amount label
+  ctx.font = font(f, true);
+  const labelW = Math.max(...rows.filter((x) => x.t === "amt").map((x) => ctx.measureText(x.label).width)) + f * 0.5;
+  ctx.font = font(f, false);
+  const yenW = ctx.measureText("円").width;
+
+  let y = pad;
+  for (const row of rows) {
+    if (row.t === "space") { y += L * 0.35; continue; }
+    const base = y + L * 0.72; // baseline within this row
+    ctx.textAlign = "left";
+    if (row.t === "title") {
+      ctx.font = font(f * 1.08, true);
+      ctx.fillText("お会計票・領収書", pad, base);
+    } else if (row.t === "date") {
+      ctx.font = font(f * 0.92, false);
+      ctx.textAlign = "right";
+      ctx.fillText(date && date.trim() ? date.trim() : "年　　 月　　 日", w - pad, base);
+    } else if (row.t === "atena") {
+      ctx.font = font(f, false);
+      const samaW = ctx.measureText("様").width;
+      ctx.textAlign = "right";
+      ctx.fillText("様", w - pad, base);
+      underline(pad, w - pad - samaW - f * 0.3, base + lw * 2);
+    } else if (row.t === "amt") {
+      ctx.font = font(f, !!row.bold);
+      ctx.fillText(row.label, pad, base);
+      ctx.font = font(f, false);
+      ctx.textAlign = "right";
+      ctx.fillText("円", w - pad, base);
+      const x1 = pad + labelW, x2 = w - pad - yenW - f * 0.2;
+      if (row.minus) { ctx.textAlign = "left"; ctx.fillText("−", x1, base); }
+      underline(x1, x2, base + lw * 2, !!row.bold);
+    } else if (row.t === "tadashi") {
+      ctx.font = font(f * 0.92, false);
+      ctx.fillText("但し　お品代として", pad, base);
+    } else if (row.t === "juryo") {
+      let size = f * 0.85;
+      ctx.font = font(size, false);
+      const text = "上記正に受領いたしました";
+      const tw = ctx.measureText(text).width;
+      if (tw > innerW) { size *= innerW / tw; ctx.font = font(size, false); }
+      ctx.fillText(text, pad, base);
+    } else if (row.t === "shop") {
+      ctx.textAlign = "right";
+      if (shop && shop.trim()) {
+        let size = f * 1.05;
+        ctx.font = font(size, true);
+        const tw = ctx.measureText(shop.trim()).width;
+        if (tw > innerW) { size *= innerW / tw; ctx.font = font(size, true); }
+        ctx.fillText(shop.trim(), w - pad, base);
+      } else {
+        underline(pad + innerW * 0.35, w - pad, base + lw * 2);
+      }
+    }
+    y += L;
+  }
+  ctx.restore();
+}
+
+function renderReceiptCanvas(wPt, hPt) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(wPt * RECEIPT_RENDER_SCALE);
+  canvas.height = Math.ceil(hPt * RECEIPT_RENDER_SCALE);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(RECEIPT_RENDER_SCALE, RECEIPT_RENDER_SCALE);
+  drawReceipt(ctx, wPt, hPt, receiptShopInput.value, receiptDateInput.value);
+  return canvas;
+}
+
+function renderReceiptThumb() {
+  if (!receiptThumb) return;
+  const W = 160;
+  const H = Math.round(W * RECEIPT_HEIGHT_RATIO);
+  const k = 2; // crisp on high-density screens
+  receiptThumb.width = W * k;
+  receiptThumb.height = H * k;
+  const ctx = receiptThumb.getContext("2d");
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  drawReceipt(ctx, W, H, receiptShopInput.value, receiptDateInput.value);
+}
+
+loadReceiptFields();
+renderReceiptThumb();
+receiptShopInput.addEventListener("input", () => { saveReceiptFields(); renderReceiptThumb(); });
+receiptDateInput.addEventListener("input", () => { saveReceiptFields(); renderReceiptThumb(); });
+
 function renderCardsList() {
   let idx = 0;
   const items = [];
@@ -855,54 +1018,40 @@ processBtn.addEventListener("click", () => {
 // there's too little, so they never run off the printable area or into
 // the footer text.
 function drawCropMarks(page, o) {
-  const { count, cols, tag_w, tag_h, gap, page_w, page_h, page_margin_x, page_margin_y, min_page_margin, bottomLimit, rgb } = o;
-  if (count <= 0) return;
+  const { rects, page_w, page_h, page_margin_x, page_margin_y, min_page_margin, bottomLimit, rgb } = o;
+  if (!rects.length) return;
   const color = rgb(0.65, 0.65, 0.65); // light, same gray as the staple mark
   const thickness = 0.5;
-  const rowsUsed = Math.ceil(count / cols);
   const line = (x1, y1, x2, y2) => page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, color, thickness });
   const lenFor = (room) => {
     const len = Math.min(CROP_LEN, room - CROP_OFFSET);
     return len >= CROP_MIN_LEN ? len : 0;
   };
-  const colX = (c) => page_margin_x + c * (tag_w + gap);
-  const rowTop = (r) => page_h - (page_margin_y + r * (tag_h + gap)); // PDF y of the row's top edge
+  const same = (a, b) => Math.abs(a - b) < 0.01;
+  const gridTop = page_h - page_margin_y; // PDF y of row 0's top edge
+  // PDF-space boxes
+  const boxes = rects.map((r) => ({ left: r.ox, right: r.ox + r.w, top: page_h - r.oyTop, bottom: page_h - r.oyTop - r.h }));
 
-  // vertical cut lines
-  const seenX = [];
-  for (let c = 0; c < Math.min(cols, count); c++) {
-    const lastRow = Math.floor((count - 1 - c) / cols); // lowest row that has a tag in this column
-    for (const x of [colX(c), colX(c) + tag_w]) {
-      if (seenX.some((v) => Math.abs(v - x) < 0.01)) continue;
-      seenX.push(x);
-      const top = rowTop(0);
-      const upLen = lenFor(page_h - min_page_margin - top);
-      if (upLen) line(x, top + CROP_OFFSET, x, top + CROP_OFFSET + upLen);
-      // a line shared by two columns runs down to the deeper one
-      const rows = [lastRow];
-      const other = x === colX(c) ? c - 1 : c + 1;
-      if (other >= 0 && other < Math.min(cols, count) && gap === 0) rows.push(Math.floor((count - 1 - other) / cols));
-      const bottom = rowTop(Math.max(...rows)) - tag_h;
-      const downLen = lenFor(bottom - bottomLimit);
-      if (downLen) line(x, bottom - CROP_OFFSET, x, bottom - CROP_OFFSET - downLen);
-    }
+  // vertical cut lines: a mark above the grid, and one below the lowest
+  // tag/slip that has an edge on that line
+  const xs = [];
+  for (const b of boxes) for (const x of [b.left, b.right]) if (!xs.some((v) => same(v, x))) xs.push(x);
+  for (const x of xs) {
+    const upLen = lenFor(page_h - min_page_margin - gridTop);
+    if (upLen) line(x, gridTop + CROP_OFFSET, x, gridTop + CROP_OFFSET + upLen);
+    const bottom = Math.min(...boxes.filter((b) => same(b.left, x) || same(b.right, x)).map((b) => b.bottom));
+    const downLen = lenFor(bottom - bottomLimit);
+    if (downLen) line(x, bottom - CROP_OFFSET, x, bottom - CROP_OFFSET - downLen);
   }
 
-  // horizontal cut lines
-  const seenY = [];
-  for (let r = 0; r < rowsUsed; r++) {
-    const inRow = Math.min(cols, count - r * cols);
-    const right = colX(inRow - 1) + tag_w;
-    for (const y of [rowTop(r), rowTop(r) - tag_h]) {
-      const seen = seenY.find((v) => Math.abs(v.y - y) < 0.01);
-      const rightEdge = seen ? Math.max(seen.right, right) : right;
-      if (seen) { seen.right = rightEdge; continue; }
-      seenY.push({ y, right });
-    }
-  }
-  for (const { y, right } of seenY) {
+  // horizontal cut lines: a mark left of the grid, and one right of the
+  // rightmost tag/slip that has an edge on that line
+  const ys = [];
+  for (const b of boxes) for (const y of [b.top, b.bottom]) if (!ys.some((v) => same(v, y))) ys.push(y);
+  for (const y of ys) {
     const leftLen = lenFor(page_margin_x - min_page_margin);
     if (leftLen) line(page_margin_x - CROP_OFFSET, y, page_margin_x - CROP_OFFSET - leftLen, y);
+    const right = Math.max(...boxes.filter((b) => same(b.top, y) || same(b.bottom, y)).map((b) => b.right));
     const rightLen = lenFor(page_w - min_page_margin - right);
     if (rightLen) line(right + CROP_OFFSET, y, right + CROP_OFFSET + rightLen, y);
   }
@@ -913,11 +1062,10 @@ function drawCropMarks(page, o) {
   // through it leaves just a tiny quarter-dot on each tag's corner, well
   // clear of the card itself
   const seenDots = [];
-  for (let i = 0; i < count; i++) {
-    const c = i % cols, r = Math.floor(i / cols);
-    for (const x of [colX(c), colX(c) + tag_w]) {
-      for (const y of [rowTop(r), rowTop(r) - tag_h]) {
-        if (seenDots.some((d) => Math.abs(d.x - x) < 0.01 && Math.abs(d.y - y) < 0.01)) continue;
+  for (const b of boxes) {
+    for (const x of [b.left, b.right]) {
+      for (const y of [b.top, b.bottom]) {
+        if (seenDots.some((d) => same(d.x, x) && same(d.y, y))) continue;
         seenDots.push({ x, y });
         page.drawCircle({ x, y, size: CROP_DOT_R, color });
       }
@@ -943,8 +1091,9 @@ async function process() {
     (s, p) => s + p.cards.reduce((s2, c) => s2 + Math.max(0, Math.round(numOr(document.getElementById(c.countInputId).value, 1))), 0),
     0
   );
-  if (totalCards === 0) {
-    throw new Error("少なくとも1つのタグの枚数を1枚以上にしてください。");
+  const receiptCount = getReceiptCount();
+  if (totalCards === 0 && receiptCount === 0) {
+    throw new Error("少なくとも1つのタグ（またはお会計票）の枚数を1枚以上にしてください。");
   }
 
   const { PDFDocument, rgb } = window.PDFLib;
@@ -1026,15 +1175,17 @@ async function process() {
       reserveBottom = min_page_margin_bottom + CROP_ZONE;
     }
   }
-  const perPage = cols * rows;
   const grid_w = cols * tag_w + (cols - 1) * gap;
   const grid_h = rows * tag_h + (rows - 1) * gap;
   const page_margin_x = (page_w - grid_w) / 2;
   const leftover_y = Math.max(0, page_h - grid_h - reserveTop - reserveBottom);
   const page_margin_y = reserveTop + leftover_y / 2;
 
-  let outPage = null;
-  let idx = 0;
+  // build the list of things to place first: every requested copy of each
+  // card (span 1 cell), then the お会計票 (span as many cells down as its
+  // write-in rows need). Placement is first-fit, row by row, on a per-page
+  // grid of cells, so a taller slip simply takes the next spot where it fits.
+  const items = [];
   for (const pageInfo of allCardsByPage) {
     const srcPage = srcPages[pageInfo.pageIndex];
     const pageHeight = pageInfo.pageHeightPt;
@@ -1056,88 +1207,141 @@ async function process() {
         left: cropX0, right: cropX1,
         top: pageHeight - cropTop, bottom: pageHeight - cropBottom,
       });
-
       for (let n = 0; n < count; n++) {
-        const pos = idx % perPage;
-        if (pos === 0) outPage = outDoc.addPage([page_w, page_h]);
-        const col = pos % cols;
-        const row = Math.floor(pos / cols);
-        const ox = page_margin_x + col * (tag_w + gap);
-        const oyTop = page_margin_y + row * (tag_h + gap);
-        const tagBottomY = page_h - (oyTop + tag_h);
-
-        if (showCutGuide) {
-          const guideColor = rgb(0.65, 0.65, 0.65);
-          const guideWidth = 0.7;
-          const dashArray = [4, 2.5];
-          const left = ox, right = ox + tag_w;
-          const bottom = tagBottomY, top = tagBottomY + tag_h;
-          // when tags touch (gap 0) each tag drawing its own full rectangle
-          // means the shared edge between two neighbors gets drawn twice -
-          // once by each tag - which is redundant, not "a thicker line".
-          // Tags are filled left-to-right then top-to-bottom, so a tag's
-          // left/top neighbor (when gap is 0) has always already drawn that
-          // shared edge; only draw the two edges nothing else owns yet.
-          const skipLeft = col > 0 && gap === 0;
-          const skipTop = row > 0 && gap === 0;
-          if (!skipLeft) {
-            outPage.drawLine({ start: { x: left, y: bottom }, end: { x: left, y: top }, color: guideColor, thickness: guideWidth, dashArray });
-          }
-          if (!skipTop) {
-            outPage.drawLine({ start: { x: left, y: top }, end: { x: right, y: top }, color: guideColor, thickness: guideWidth, dashArray });
-          }
-          outPage.drawLine({ start: { x: right, y: bottom }, end: { x: right, y: top }, color: guideColor, thickness: guideWidth, dashArray });
-          outPage.drawLine({ start: { x: left, y: bottom }, end: { x: right, y: bottom }, color: guideColor, thickness: guideWidth, dashArray });
-        }
-
-        const destX = ox + left_margin;
-        const destYTopOffset = oyTop + card_top_offset;
-        const destYBottom = page_h - (destYTopOffset + card_h);
-        outPage.drawPage(embedded, { x: destX, y: destYBottom, width: card_w, height: card_h });
-
-        if (stapleEnabled) {
-          // the fold line sits at the bottom edge of the staple flap - the
-          // flap gets folded back behind the tag along this line, so it's
-          // above the card's own top margin, not on the card itself. Still
-          // drawn after the card image in case top_margin is 0 and the two
-          // coincide.
-          const foldYFromTop = oyTop + staple_area;
-          const foldYBottom = page_h - foldYFromTop;
-          outPage.drawLine({
-            start: { x: ox + 2, y: foldYBottom }, end: { x: ox + tag_w - 2, y: foldYBottom },
-            color: rgb(0.7, 0.7, 0.7), thickness: 0.5, dashArray: [1, 2],
-          });
-
-          // crosshair sits at its configured position within the staple
-          // flap (centered in simple mode, or the exact 上/下 split in
-          // detailed mode)
-          const cx = ox + tag_w / 2;
-          const cyFromTop = oyTop + stapleCrossMm * MM;
-          const cyBottom = page_h - cyFromTop;
-          const r = 4.5;
-          outPage.drawEllipse({ x: cx, y: cyBottom, xScale: r, yScale: r, borderColor: rgb(0.65, 0.65, 0.65), borderWidth: 0.5 });
-          outPage.drawLine({ start: { x: cx - r - 2, y: cyBottom }, end: { x: cx + r + 2, y: cyBottom }, color: rgb(0.65, 0.65, 0.65), thickness: 0.5 });
-          outPage.drawLine({ start: { x: cx, y: cyBottom - r - 2 }, end: { x: cx, y: cyBottom + r + 2 }, color: rgb(0.65, 0.65, 0.65), thickness: 0.5 });
-        }
-
-        idx++;
+        items.push({
+          span: 1,
+          draw: (page, destX, destYTopOffset) => {
+            page.drawPage(embedded, { x: destX, y: page_h - (destYTopOffset + card_h), width: card_w, height: card_h });
+          },
+        });
       }
     }
   }
-  const totalPlaced = idx;
+  if (receiptCount > 0) {
+    const needH = maxCardW * RECEIPT_HEIGHT_RATIO;
+    const span = Math.min(rows, Math.max(1, Math.ceil((card_top_offset + needH + bottom_margin + gap) / (tag_h + gap))));
+    const slipW = maxCardW;
+    const slipH = span * tag_h + (span - 1) * gap - card_top_offset - bottom_margin;
+    const slipPng = await outDoc.embedPng(await canvasToPngBytes(renderReceiptCanvas(slipW, slipH)));
+    for (let n = 0; n < receiptCount; n++) {
+      items.push({
+        span,
+        draw: (page, destX, destYTopOffset) => {
+          page.drawImage(slipPng, { x: destX, y: page_h - (destYTopOffset + slipH), width: slipW, height: slipH });
+        },
+      });
+    }
+  }
+
+  const placedPages = []; // { page, occ: boolean[rows][cols], rects: [] }
+  const newPlacedPage = () => {
+    const pp = {
+      page: outDoc.addPage([page_w, page_h]),
+      occ: Array.from({ length: rows }, () => new Array(cols).fill(false)),
+      rects: [],
+    };
+    placedPages.push(pp);
+    return pp;
+  };
+  const findSlot = (pp, span) => {
+    for (let r = 0; r + span <= rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        let free = true;
+        for (let k = 0; k < span; k++) if (pp.occ[r + k][c]) { free = false; break; }
+        if (free) return { r, c };
+      }
+    }
+    return null;
+  };
+
+  let pageCursor = 0; // never go back to earlier pages, so output order follows the input order
+  for (const item of items) {
+    let pp = null, slot = null;
+    for (let i = pageCursor; i < placedPages.length; i++) {
+      slot = findSlot(placedPages[i], item.span);
+      if (slot) { pp = placedPages[i]; pageCursor = i; break; }
+    }
+    if (!pp) {
+      pp = newPlacedPage();
+      pageCursor = placedPages.length - 1;
+      slot = findSlot(pp, item.span);
+    }
+    for (let k = 0; k < item.span; k++) pp.occ[slot.r + k][slot.c] = true;
+    const ox = page_margin_x + slot.c * (tag_w + gap);
+    const oyTop = page_margin_y + slot.r * (tag_h + gap);
+    const h = item.span * tag_h + (item.span - 1) * gap;
+    pp.rects.push({ ox, oyTop, w: tag_w, h, r: slot.r, c: slot.c, span: item.span });
+
+    item.draw(pp.page, ox + left_margin, oyTop + card_top_offset);
+
+    if (stapleEnabled) {
+      // the fold line sits at the bottom edge of the staple flap - the
+      // flap gets folded back behind the tag along this line, so it's
+      // above the card's own top margin, not on the card itself. Still
+      // drawn after the card image in case top_margin is 0 and the two
+      // coincide.
+      const foldYBottom = page_h - (oyTop + staple_area);
+      pp.page.drawLine({
+        start: { x: ox + 2, y: foldYBottom }, end: { x: ox + tag_w - 2, y: foldYBottom },
+        color: rgb(0.7, 0.7, 0.7), thickness: 0.5, dashArray: [1, 2],
+      });
+      // crosshair sits at its configured position within the staple
+      // flap (centered in simple mode, or the exact 上/下 split in
+      // detailed mode)
+      const cx = ox + tag_w / 2;
+      const cyBottom = page_h - (oyTop + stapleCrossMm * MM);
+      const rr = 4.5;
+      pp.page.drawEllipse({ x: cx, y: cyBottom, xScale: rr, yScale: rr, borderColor: rgb(0.65, 0.65, 0.65), borderWidth: 0.5 });
+      pp.page.drawLine({ start: { x: cx - rr - 2, y: cyBottom }, end: { x: cx + rr + 2, y: cyBottom }, color: rgb(0.65, 0.65, 0.65), thickness: 0.5 });
+      pp.page.drawLine({ start: { x: cx, y: cyBottom - rr - 2 }, end: { x: cx, y: cyBottom + rr + 2 }, color: rgb(0.65, 0.65, 0.65), thickness: 0.5 });
+    }
+  }
+
+  if (showCutGuide) {
+    // dashed frame around every placed tag/slip. When tags touch (gap 0) two
+    // neighbors share an edge; drawing it from both sides would just stack
+    // two dash patterns on the same line, so split every edge into one-cell
+    // pieces and draw each piece only once.
+    const guideColor = rgb(0.65, 0.65, 0.65);
+    const guideWidth = 0.7;
+    const dashArray = [4, 2.5];
+    for (const pp of placedPages) {
+      const seen = new Set();
+      const seg = (x1, y1, x2, y2) => {
+        const key = [x1, y1, x2, y2].map((v) => v.toFixed(2)).join(",");
+        if (seen.has(key)) return;
+        seen.add(key);
+        pp.page.drawLine({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, color: guideColor, thickness: guideWidth, dashArray });
+      };
+      for (const rc of pp.rects) {
+        const left = rc.ox, right = rc.ox + rc.w;
+        const top = page_h - rc.oyTop, bottom = top - rc.h;
+        seg(left, top, right, top);
+        seg(left, bottom, right, bottom);
+        if (gap === 0) {
+          for (let k = 0; k < rc.span; k++) {
+            const t = top - k * tag_h, b = t - tag_h;
+            seg(left, b, left, t);
+            seg(right, b, right, t);
+          }
+        } else {
+          seg(left, bottom, left, top);
+          seg(right, bottom, right, top);
+        }
+      }
+    }
+  }
 
   if (cutGuideMode === "crop") {
-    const pages = outDoc.getPages();
     // the lowest point a bottom mark may reach: above the footer text when
     // it's printed, otherwise the printer-safe margin
     const bottomLimit = footerEnabled ? min_page_margin + footer_h + 1 * MM : min_page_margin;
-    pages.forEach((page, pi) => {
-      const count = Math.min(perPage, totalPlaced - pi * perPage);
-      drawCropMarks(page, {
-        count, cols, tag_w, tag_h, gap, page_w, page_h,
+    for (const pp of placedPages) {
+      drawCropMarks(pp.page, {
+        rects: pp.rects, page_w, page_h,
         page_margin_x, page_margin_y, min_page_margin, bottomLimit, rgb,
       });
-    });
+    }
   }
 
   // stamp the settings summary onto every page produced, not just the first
@@ -1156,7 +1360,7 @@ async function process() {
   await renderPreview(outBytes);
   await preparePrintPages(outBytes);
 
-  setProcessStatus(`完成しました！${totalCards}件のタグを作成しました。`, "ok");
+  setProcessStatus(receiptCount > 0 ? `完成しました！${totalCards}件のタグと${receiptCount}枚のお会計票を作成しました。` : `完成しました！${totalCards}件のタグを作成しました。`, "ok");
   processBtn.disabled = false;
 }
 
